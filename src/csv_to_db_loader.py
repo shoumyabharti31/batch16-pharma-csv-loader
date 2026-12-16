@@ -1,5 +1,44 @@
 
-# Import required libraries
+#########################################################################
+#
+# Script name: csv_to_db_loader.py
+#
+# Objective:
+# To automate CSV file validation, data cleansing, deduplication,
+# and ingestion into a PostgreSQL database using Python.
+#
+# Created By: Shoumya Bharti
+#
+# Created Date: 16/12/2026
+#
+# Modified Date:
+#
+# Comment:
+# This script reads configuration settings, initializes database tables,
+# validates incoming CSV files, cleans and transforms data, removes
+# duplicate records, calculates net amounts, loads cleaned records into
+# PostgreSQL, maintains audit records, and archives processed files.
+#
+#########################################################################
+
+
+# Pseudocode:
+#
+# Step 1: Import the required Python libraries.
+# Step 2: Read configuration settings, create directories, and configure logging.
+# Step 3: Establish the PostgreSQL database connection and define required columns.
+# Step 4: Validate incoming CSV files based on file size and column names.
+# Step 5: Clean, transform, and deduplicate the CSV data.
+# Step 6: Load cleaned records into PostgreSQL and maintain audit records.
+# Step 7: Move rejected and successfully processed files to their respective folders.
+# Step 8: Initialize database tables and process all incoming CSV files.
+# Step 9: Log execution status and close the database connection.
+#
+#########################################################################
+
+
+# STEP 1: Import the required Python libraries.
+
 import configparser
 import logging
 import shutil
@@ -9,10 +48,12 @@ import pandas as pd
 from sqlalchemy import create_engine, text, URL, bindparam
 
 
+# STEP 2: Read configuration settings and define project paths.
+
 # Set project directory
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Read configuration
+# Read configuration from settings.ini
 config = configparser.ConfigParser()
 config.read(BASE_DIR / "config" / "settings.ini")
 
@@ -27,11 +68,15 @@ REJECTED_DIR = BASE_DIR / PATH_CONFIG["rejected_dir"]
 SQL_FILE = BASE_DIR / PATH_CONFIG["sql_init_file"]
 LOG_FILE = BASE_DIR / PATH_CONFIG["log_file"]
 
-# Create required directories
+
+# STEP 2: Create the required project directories.
+
 for folder in [INCOMING_DIR, ARCHIVE_DIR, REJECTED_DIR, LOG_FILE.parent]:
     folder.mkdir(parents=True, exist_ok=True)
 
-# Configure logging
+
+# STEP 2: Configure logging for the console and log file.
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
@@ -43,7 +88,9 @@ logging.basicConfig(
 
 logger = logging.getLogger(__name__)
 
-# Create database connection
+
+# STEP 3: Establish the PostgreSQL database connection.
+
 db_url = URL.create(
     drivername="postgresql+psycopg2",
     username=DB_CONFIG["user"],
@@ -55,7 +102,9 @@ db_url = URL.create(
 
 engine = create_engine(db_url)
 
-# Required CSV columns
+
+# STEP 3: Define the mandatory CSV columns.
+
 REQUIRED_COLUMNS = [
     "order_id", "hcp_name", "territory", "drug_code",
     "vials_qty", "unit_price", "rebate_pct",
@@ -63,7 +112,8 @@ REQUIRED_COLUMNS = [
 ]
 
 
-# Insert rejected file details into audit table
+# STEP 4: Record rejected file details in the audit table.
+
 def record_rejection(file_name, file_size_kb, remarks):
     with engine.begin() as conn:
         conn.execute(
@@ -80,7 +130,8 @@ def record_rejection(file_name, file_size_kb, remarks):
         )
 
 
-# Move rejected files to rejected folder
+# STEP 7: Move rejected files to the rejected folder.
+
 def reject_file(file_path, file_size_kb, remarks):
     record_rejection(file_path.name, file_size_kb, remarks)
 
@@ -90,8 +141,10 @@ def reject_file(file_path, file_size_kb, remarks):
     logger.warning(f"Rejected file: {file_path.name} | {remarks}")
 
 
-# Clean and transform CSV data
+# STEP 5: Clean, transform, and deduplicate CSV data.
+
 def clean_data(df):
+
     # Strip whitespace and convert text to uppercase
     for column in df.select_dtypes(include=["object", "string"]).columns:
         df[column] = df[column].str.strip().str.upper()
@@ -154,13 +207,16 @@ def clean_data(df):
     ]
 
 
-# Process one CSV file
+# STEP 4: Validate and process each incoming CSV file.
+
 def process_file(file_path):
+
+    # Calculate file size in kilobytes
     file_size_kb = round(file_path.stat().st_size / 1024, 2)
 
     logger.info(f"Processing file: {file_path.name}")
 
-    # Validate minimum file size
+    # STEP 4: Validate minimum file size
     if file_size_kb < MIN_FILE_SIZE_KB:
         reject_file(
             file_path,
@@ -170,7 +226,7 @@ def process_file(file_path):
         return
 
     try:
-        # Validate CSV headers
+        # STEP 4: Validate required CSV headers
         headers = pd.read_csv(file_path, nrows=0).columns.tolist()
 
         missing_columns = [
@@ -186,22 +242,23 @@ def process_file(file_path):
             )
             return
 
-        # Read CSV data
+        # STEP 5: Read CSV data and capture initial row count
         df = pd.read_csv(file_path)
         rows_read = len(df)
 
         logger.info(f"Rows read: {rows_read}")
 
-        # Clean the data
+        # STEP 5: Clean and transform the CSV data
         clean_df = clean_data(df)
         rows_loaded = len(clean_df)
 
         logger.info(f"Rows remaining after cleansing: {rows_loaded}")
 
-        # Load cleaned records and audit details
+
+        # STEP 6: Load cleaned records and audit details into PostgreSQL
         with engine.begin() as conn:
 
-            # Delete existing IDs to make the load idempotent
+            # STEP 6: Delete existing IDs to ensure idempotent loading
             if not clean_df.empty:
                 delete_query = text(
                     "DELETE FROM pharma_clean_orders "
@@ -213,7 +270,7 @@ def process_file(file_path):
                     {"order_ids": clean_df["order_id"].tolist()}
                 )
 
-                # Insert cleaned records
+                # STEP 6: Insert cleaned records into the target table
                 clean_df.to_sql(
                     name="pharma_clean_orders",
                     con=conn,
@@ -221,7 +278,7 @@ def process_file(file_path):
                     index=False
                 )
 
-            # Record successful load
+            # STEP 6: Record successful ingestion details in the audit table
             conn.execute(
                 text("""
                     INSERT INTO csv_load_audit
@@ -243,7 +300,8 @@ def process_file(file_path):
                 }
             )
 
-        # Move successfully processed file to archive
+
+        # STEP 7: Move successfully processed files to the archive folder
         destination = ARCHIVE_DIR / file_path.name
         shutil.move(str(file_path), str(destination))
 
@@ -255,7 +313,7 @@ def process_file(file_path):
     except Exception as error:
         logger.exception(f"Error processing {file_path.name}: {error}")
 
-        # Reject file if processing fails
+        # STEP 7: Reject files if processing fails
         if file_path.exists():
             try:
                 reject_file(
@@ -269,26 +327,27 @@ def process_file(file_path):
                 )
 
 
-# Main execution
+# STEP 8: Initialize database tables and process incoming CSV files.
+
 def main():
     try:
         logger.info("CSV-to-Database Loader started")
 
-        # Create database tables using SQL schema
+        # STEP 8: Create database tables using the SQL schema
         with engine.begin() as conn:
             schema_sql = SQL_FILE.read_text(encoding="utf-8")
             conn.exec_driver_sql(schema_sql)
 
         logger.info("Database tables initialized successfully")
 
-        # Find all incoming CSV files
+        # STEP 8: Find all incoming CSV files
         csv_files = sorted(INCOMING_DIR.glob("*.csv"))
 
         if not csv_files:
             logger.warning("No CSV files found in incoming directory")
             return
 
-        # Process each CSV file
+        # STEP 8: Process each incoming CSV file
         for file_path in csv_files:
             process_file(file_path)
 
@@ -298,6 +357,7 @@ def main():
         logger.exception("Loader execution failed")
 
     finally:
+        # STEP 9: Release database resources and close the connection
         engine.dispose()
         logger.info("Database connection closed")
 
